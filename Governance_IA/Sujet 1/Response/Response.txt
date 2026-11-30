@@ -1,0 +1,144 @@
+I'll read your report, notebook and data first, then run the duplicate and leakage checks on the real data so every number comes from your files.
+
+Short answer
+[certain] Don't delete the duplicates. 72.5% of your packets have a feature vector that also appears with the other label. For a per-packet model, the number of times each vector appears with each label is most of the information, and deduplication erases it.
+[certain] Identical rows in train and test don't inflate your scores. A random split gives about the same balanced accuracy as testing on a capture loop the model never saw.
+[certain/likely] The real problems are elsewhere. Labels were assigned by time window, mqtt_msg is a packet counter and not the payload, and tcp_time_delta is a copy of timestamp.
+Recommendation: keep all rows, train on 3 capture loops and test on the 4th, cap mqtt_msg, and report balanced accuracy plus F1/PR-AUC for the legitimate class next to an "always attack" baseline. Try window features (option d) in Week 3.
+[certain] Your before-dedup and after-dedup numbers can't be compared, because they come from different test sets.
+
+How I checked. I ran everything on your MQTTEEB-D_cleaned_data.csv. Week2.pdf wasn't in the zip, so I worked from Week2.ipynb and reproduced its no-dedup results exactly (same confusion matrix, BA 0.661). Deduplicating on the 11 features plus the 6-class label gives exactly your 33,107 rows. On that data I get accuracy 0.794, BA 0.717 and F1 0.872, against your 0.798, 0.716 and 0.876. The dedup cell isn't in the zipped notebook, so some small detail must differ.
+
+Every number below is either printed by the notebook or simple arithmetic on its output. The tags mean:
+
+certain: from the MQTT 3.1.1 standard, or measured on your file.
+likely: strong evidence, but the CSV alone can't prove it.
+to verify: needs data you don't have.
+1. Is your reasoning correct?
+
+Half right. The traffic is repetitive, but the repeats don't come from keep-alives and ACKs.
+
+What the file actually contains
+
+[certain] CONNECT (129,277 rows), PUBLISH (92,540) and DISCONNECT (242) make up 99.8% of the rows.
+There is no PINGREQ, PINGRESP, SUBSCRIBE or SUBACK.
+No row has tcp_len = 0, so there are no bare TCP SYN/ACK/FIN segments.
+339 rows are labelled PUBREL or PUBCOMP, but only 3 of them start with the one byte the standard allows. For PUBREL, any other flag value is malformed. 
+docs.oasis-open.org
+[certain] The 508 rows of other message types (500 of them in flood) are not real control packets. For example, the 142 "CONNACK" rows are 732–1,851 bytes long (a real CONNACK is 4 bytes), and they set flag bits that the standard reserves and requires to be 0. 
+docs.oasis-open.org
+[likely] These rows are pieces of the flood payload read as if they were headers. Decoded as ASCII, their first bytes are space, o, a, n, i, e, r, h, t, s, which is ordinary English text, and the flood attack sends 50,000-byte messages from big.txt with one client. 
+pmc.ncbi.nlm.nih.gov
+[likely] The absence of PINGREQ fits the traffic itself. A client only has to send PINGREQ when it sends nothing else, and the sensor publishes every 10.5 s. 
+docs.oasis-open.org
+[to verify] The broker's replies are missing, and so are the PUBRELs that 71,234 QoS 2 PUBLISHes should produce. That points to a capture filter, but the paper doesn't name the capture or display filter. 
+pmc.ncbi.nlm.nih.gov
+
+Which repeats are which
+
+[certain] Protocol-structural repeats. A client builds the same CONNECT every time (same flags, same keep-alive). Only tcp_len changes, with the client-id and username length.
+The 129,277 CONNECT rows collapse to just 19 distinct vectors.
+A single one, the 40-byte CONNECT with keep-alive 60, appears 56,782 times under five labels: malformed, dos, slowite, legitimate and bruteforce.
+[certain] Tool-structural repeats. Tools that open a new connection for each message restart the Packet Identifier at 1. The median mqtt_msg of their QoS 2 PUBLISHes is 1 for dos and slowite and 2 for malformed, so those PUBLISHes repeat too.
+[certain/likely] Bruteforce. Its 27,377 rows contain only 172 distinct vectors (99.4% duplicates). It looks like one CONNECT followed by one QoS 0 PUBLISH that closes the connection per attempt (13,531 CONNECTs vs 13,658 PUBLISHes); that reading is likely, the counts are certain.
+[certain] Not every attack is repetitive here. Flood is the least duplicated class (40.8%). The legitimate sensor is never duplicated while mqtt_msg is a feature, because its counter goes up by 1 with every message.
+[certain] So the repetition is the attack, but only at the traffic level. A single repeated row says nothing by itself. For one packet, the only information about the 40-byte CONNECT is its label mix (97.7% attack), and that mix exists only in the counts.
+2. Does deduplication remove a key feature?
+[certain] Frequency is not a feature the model loses. A per-packet model never sees how often a vector occurs, in training or at inference. What deduplication removes is each vector's weight, which is the model's estimate of P(attack | vector). With 72.5% of rows in vectors that carry both labels, that estimate is most of the signal.
+[certain] Two examples:
+The 40-byte CONNECT goes from 55,497 attack rows vs 1,285 legitimate rows to 4 vs 1.
+The 114-byte QoS 0 PUBLISH with FIN goes from 6,369 vs 2,049 to 1 vs 1.
+
+With class_weight="balanced", one legitimate row in the deduplicated data then counts about as much as 5.8 attack rows (85.4 / 14.6). Training therefore pushes the most common attack packets toward "legitimate".
+
+[certain] I measured this on held-out loops of real traffic. Training on deduplicated loops drops logistic regression from BA 0.732 to 0.628 and from accuracy 0.873 to 0.398; the decision tree drops from 0.792 to 0.577. Without class weights, deduplication barely matters (0.634 vs 0.638). The damage comes from deduplication and balancing together.
+[certain] The rate signal (many CONNECTs per second) was lost when you dropped the timestamp and chose to classify packets one at a time, not by deduplication. Only window features (option d) can bring it back.
+[certain] What this means for your results: the post-dedup score measures performance on distinct (vector, label) pairs, each counted once. That distribution never occurs on a real network.
+3. Diagnostic plan
+
+All the code is in Week3_duplicates_diagnostics.ipynb. It runs in about 30 s. I tested it with pandas 2.2 / scikit-learn 1.5 and with pandas 3.0 / scikit-learn 1.9; results differ by at most 0.005.
+
+Duplicates per class and per message type, before and after dedup (section B): rows, distinct vectors and duplicate share. It also lists the 15 most repeated vectors (65% of all rows) and shows what deduplication turns them into.
+Distinct vectors (section B):
+28,200 on the 11 features
+29,554 with the binary target
+33,107 with the 6-class label (your dedup)
+4,735 without mqtt_msg
+Label conflicts (section C): 1,354 vectors appear with both labels, and they hold 161,359 rows. No per-packet model using these 11 columns can beat BA 0.812 (accuracy 0.937) on this file, even when scored on its own training data. Without mqtt_msg, the limit is 0.775.
+The rest: how the labels were assigned (section D), Week 2 reproduced next to trivial baselines (section E), and the comparison of the options (section F).
+4. Options compared
+
+Each option is trained on 3 loops and tested on the 4th loop as real traffic. Numbers are the mean over the 4 loops.
+
+Training set	Balanced accuracy (LogReg / Tree)	PR-AUC, legitimate (LogReg / Tree)	Verdict
+Always "attack"	0.500	0.076 (= share of legitimate)	reference
+a. all rows	0.732 / 0.792	0.314 / 0.381	keep
+b. dedup on features + label	0.628 / 0.577	0.251 / 0.305	reject
+c. dedup + count as sample_weight	0.730 / 0.779	0.320 / 0.363	same as a
+a, mqtt_msg dropped	0.729 / 0.790	0.170 / 0.410	sensitivity check
+a, mqtt_msg capped at 10	0.722 / 0.792	0.319 / 0.404	recommended
+d. a + 5 window features	0.794 / 0.787	0.599 / 0.395	Week 3
+a. No dedup.
+[certain] Identical vectors appear in both train and test under any split, because a CONNECT is a CONNECT: 90.3% of test rows in your random split, and 87.7–91.2% for each held-out loop.
+[certain] They don't inflate the score. With a random split, BA is 0.661 (LogReg) and 0.758 (tree). On held-out loops 1–3, it is 0.656–0.668 and 0.752–0.766.
+[likely] The leaks to worry about are features that encode time or position: timestamp, its copy tcp_time_delta, the raw mqtt_msg counter, or window features combined with a random split.
+b. Dedup before the split (your current choice). [certain] It changes the test set and erases how often each vector appears with each label. It also doesn't remove the overlap: 21.3% of the deduplicated test rows still have their exact vector in train. And because you deduplicated on the 6-class label, 3,553 rows remain exact duplicates for the binary task (33,107 vs 29,554).
+c. Count as weight or as feature.
+[certain] As sample_weight: a weight of k is the same as k copies, so this is the same objective as option a (LogReg 0.730 vs 0.732). The tree differs slightly because min_samples_leaf counts rows, not weights. This only saves computation time.
+[certain] As a feature: reject it. A count over the whole file is computed using the test rows, and it doesn't exist for a single packet at inference. A count over past packets is option d.
+d. Window features.
+[certain] Feasible, but only on the global packet stream. The notebook builds 5 causal features from timestamp differences inside each loop: time since the previous packet, packets in the last 1 s and 10 s, and the share of CONNECTs and of identical vectors among the previous 100 packets.
+[certain] Logistic regression improves on 3 of the 4 loops; the tree improves on only 2 of 4.
+[likely] Part of the gain may come from the labelling itself. Packets labelled legitimate sit in denser bursts (median 94 packets in the previous second, vs 38 for attacks), which is what leftover attack traffic would look like.
+[certain] Per-session features would need columns you don't have: IP addresses and ports or tcp.stream, the MQTT client id, and the broker's replies. A CONNACK return code of 4 means bad user name or password, which would be a direct bruteforce signal. 
+docs.oasis-open.org
+[to verify] Whether the authors share the original capture files.
+
+Recommendation: option a, with mqtt_msg capped at 10 (0 = no packet id, 1–9 = young session, 10 = tenth message or later). Evaluate on held-out loops. Keep option d as your Week 3 experiment.
+
+5. Evaluation protocol
+Splits. Use LeaveOneGroupOut with the loop as the group.
+The notebook rebuilds the loops from the timestamps and gets exactly the paper's counts: 137,319, 42,470, 21,501 and 21,523 rows from the four executions of the attack scenarios. 
+pmc.ncbi.nlm.nih.gov
+In Week 3, tune hyperparameters with GroupKFold over the 3 training loops, instead of the stratified cross-validation you planned.
+Do any deduplication, weighting or scaling inside the training loops only. Never modify the test loop.
+Comparison.
+Use the same 4 test loops for every option and report each loop plus the mean.
+Count a difference as real only if it goes the same way on at least 3 of the 4 loops.
+Report loop 4 separately. Its legitimate class is 376 packets, 375 of them from the sensor, which is easy to recognise: LogReg reaches BA 0.946 there vs about 0.66 on the other loops.
+Metrics.
+Balanced accuracy first.
+F1 and PR-AUC for the legitimate class. Always show PR-AUC next to its random-classifier value, which equals the share of legitimate packets (0.079 in your random test set).
+MCC, and the detection rate for each original label.
+Stop using attack-class F1 as a headline: "always attack" scores 0.959 on your Week 2 test set, above your logistic regression's 0.930.
+Yes to PR-AUC on the legitimate class.
+Macro-F1 on the 6 classes: only if you train a 6-class model, and expect it to be low. The best possible on this file is BA 0.677 with macro-F1 0.626.
+For the binary model, the per-label table says more. LogReg catches dos, malformed and slowite at 96–100%, but bruteforce at only about 50%. It recognises only 39–43% of legitimate packets on loops 1–3.
+[certain] Before vs after dedup: not comparable. One test set has 55,642 rows at 92.11% attack, the other 8,277 rows at 85.39%, with different content. On a common test (held-out loops), training on deduplicated data loses: 0.628 vs 0.732.
+6. What you may be missing
+The labels follow time windows.
+[certain] The capture program reads current_attack.txt to match each captured packet with the active attack. The paper doesn't say whether the sensor kept sending during attacks. The data shows it did. 
+pmc.ncbi.nlm.nih.gov
+[certain] 4,984 packets have the sensor's signature: PUBLISH QoS 2 with RETAIN, about 610 bytes, one every 10.485 s, with the Packet Identifier going up by exactly 1 in 4,977 of 4,983 steps. 2,095 of them (42%) carry an attack label.
+[likely] It also goes the other way: 14,668 of the 17,557 legitimate packets (83.5%) are not sensor packets.
+The 8,129 legitimate CONNECTs arrive a median 0.72 s after the last attack packet.
+All 4,350 legitimate QoS 0 PUBLISH packets with FIN come right after a bruteforce window (median 0.50 s).
+[likely] This is your main limitation. The tree already reaches 0.75–0.77 on loops 1–3, close to the 0.775–0.812 limit, so better per-packet models won't gain much.
+mqtt_msg is the MQTT Packet Identifier, not the payload.
+[likely] It is 0 on every CONNECT and QoS 0 PUBLISH, non-zero on 99.99% of QoS 2 PUBLISHes, and never above 65,504. That is exactly the standard's rule: a non-zero 16-bit identifier when QoS > 0, and none when QoS = 0. However, the paper describes it as the message content. 
+solace
+pmc.ncbi.nlm.nih.gov
+[certain] For the sensor it works as a clock, going from 37,372 to 44,230 over the capture. Your column_explanations.md was right to flag it.
+[certain] tcp_time_delta equals timestamp on every row, even though the paper defines it as the time between two successive TCP packets. Dropping it was right, for this reason. 
+pmc.ncbi.nlm.nih.gov
+No session information.
+[certain] There are no IP addresses, ports, stream ids or client ids, and no broker replies, so MQTT sessions can't be rebuilt from this CSV.
+[to verify] Your own hex notes show nearly all CONNECTs, bruteforce's presumably included, carrying the username flag without the password flag (0x82). That is odd for a password attack using rockyou.txt. Check with pd.crosstab(df.mqtt_conflags, df.label).
+Smaller points.
+[likely] The ~500 payload fragments make flood easier to detect for an artefact reason; mention it in the report.
+[certain] Logistic regression reads message type and flags as ordered numbers. One-hot encode them for that model.
+Paragraph for the report
+
+Without the time columns, the 222,567 packets contain only 28,200 different feature vectors. We decided to keep all copies. Most of them are CONNECT packets, which a client builds the same way every time, so they are real traffic, not errors. Also, 72.5% of the packets have a feature vector that appears with both labels, so the number of times a vector is seen as attack or as legitimate is the main information a per-packet model can learn. Removing the copies deletes this information and gives a test set that no longer looks like real traffic. To avoid an optimistic evaluation, we do not split rows at random: we train on three of the four capture loops and test on the fourth, without removing anything from the test loop. We report balanced accuracy, plus F1 and PR-AUC for the legitimate class, next to an "always attack" baseline. The main limitation is the labelling: each packet gets the label of the attack running when it was captured, so some sensor packets carry an attack label and some attack packets carry the legitimate label. On this file, this limits any per-packet model to a balanced accuracy of about 0.81 at best.
+
+A useful next step would be to re-score the models without the first few seconds after each label change, to show how much of the error comes from the labels. I can add that to the notebook.

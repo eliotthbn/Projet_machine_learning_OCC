@@ -1,0 +1,43 @@
+You are an expert in machine learning for network intrusion detection, with deep knowledge of TCP and the MQTT protocol (v3.1.1). I need a rigorous second opinion on a data-preparation decision in a student project. Please reason carefully and do not invent anything: if you cannot know something from what I give you, say so and tell me exactly what to compute to find out.
+
+## Context
+ESILV A4 machine learning project. Dataset: MQTTEEB-D (healthcare IoT, MQTT broker on a Raspberry Pi 4, ThingsBoard subscriber, packets captured with PyShark). Task: detect attacks from per-packet header features. Classes: legitimate + 5 attacks (dos, flood, bruteforce, slowite, malformed). For now the target is binarized (0 = legitimate, 1 = attack); the original label is kept.
+
+Attached: our Week 2 report (Week2.pdf) and notebook (Week2.ipynb). Please read them first.
+
+## What we did (Week 2)
+1. Raw file: 222,813 packets, 13 columns. Dropped 246 rows with no label, leaving 222,567.
+2. Dropped `timestamp` and `tcp_time_delta` to avoid time leakage (the model could learn the time windows in which attacks were injected).
+3. Converted hex columns to integers. The 11 predictors are: tcp_len, tcp_flags_int, mqtt_hdrflags_int, mqtt_msg_type, mqtt_dupflag, mqtt_qos, mqtt_conflags_int, mqtt_conflag_cleansess, mqtt_kalive, mqtt_conack_flags_int, mqtt_msg.
+4. Without the time columns, about 85-87% of rows were exact duplicates (222,567 rows became 33,107). We removed them, BEFORE the train/test split.
+5. Split 75/25 stratified (random_state=42), StandardScaler fitted on train only, baseline = logistic regression with class_weight="balanced".
+
+Class balance: 92.1% attack / 7.9% legitimate before dedup; about 85.4% / 14.6% in our test set after dedup.
+
+Baseline results:
+- Before dedup (in the report): accuracy 87.35%, F1 93.01%, balanced accuracy 66.10%.
+- After dedup (in the notebook): accuracy 0.798, balanced accuracy 0.716, F1 0.876.
+
+## Our doubt
+MQTT works with sessions (CONNECT/CONNACK, PUBLISH, PINGREQ/PINGRESP, DISCONNECT) and different QoS scenarios (QoS 0/1/2 handshakes: PUBLISH, PUBACK, PUBREC, PUBREL, PUBCOMP). We think that once the timestamp is removed, packets from different sessions or different moments can look identical, because the protocol is very repetitive and the same flags appear again and again. Those rows would be "duplicates" in the table but not real duplicates in the traffic. Our dilemma:
+- If we delete them, we may lose real information (for example how often a pattern occurs).
+- If we keep them, the model may overfit, and identical rows can end up in both train and test and inflate the scores.
+
+## Questions
+1. Is our reasoning correct? Explain which duplicates are expected "protocol-structural" repeats (keep-alive, ACKs, normal PUBLISH with the same size and QoS...) and which are repeats that carry the attack signal itself (dos, flood, slowite and bruteforce are repetitive by nature, so the repetition is probably the signal). Please check this against the protocol and say what is certain and what is only likely.
+2. Does deduplication remove a key discriminating feature (frequency or rate of identical packets) that a per-packet model cannot otherwise see? What does this imply for our results?
+3. Give me a short diagnostic plan with pandas code to measure it, for example: duplicate counts per class and per mqtt_msg_type before and after dedup; how many identical feature vectors appear with different labels (label conflicts); how many distinct feature vectors per class.
+4. Compare the realistic options and recommend one, with the trade-offs:
+   a. no dedup (and what leakage risk this creates between train and test);
+   b. exact dedup before the split (our current choice);
+   c. dedup, but keep the duplicate count as a feature or as sample_weight;
+   d. rebuilding time or rate features in a way that does not leak the attack injection windows (for example counts over a window of packets, without absolute timestamps). Tell me if this is feasible with the columns we have, and if not, what is missing.
+5. Propose a fair evaluation protocol to decide between these options (which splits, which metrics, which comparisons). Our current focus is balanced accuracy and F1; say if you would add macro-F1 on the 6 classes or PR-AUC on the legitimate class. Also tell me if our baseline numbers before and after dedup can be compared at all.
+6. Tell me clearly if I am missing something important about duplicates, leakage or MQTT sessions.
+
+## Output format
+- Start with a direct answer in 5 lines max, then the details.
+- Mark every claim as "certain", "likely" or "to verify with the data".
+- Give runnable code for the diagnostics.
+- At the end, give me a short paragraph in simple English that I can adapt for the report to justify the final choice.
+- Do not invent results. Any number you give must come from my files or from code I can run.
