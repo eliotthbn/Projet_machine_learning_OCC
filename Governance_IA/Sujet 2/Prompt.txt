@@ -1,0 +1,2 @@
+Basé sur mon code et mon csv, je veux que tu me donnes un code qui permet de mettre les 6 labels en colonnes. 
+Tu montres en bleu les colonnes avec le nombre total pour chaque attaque, puis tu montres en orange le nombre de ce que le modèle Decision Tree-10 a réussit à prédire
