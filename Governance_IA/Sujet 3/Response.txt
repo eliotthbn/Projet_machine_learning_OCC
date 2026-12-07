@@ -1,0 +1,15 @@
+clean = pd.read_csv("../Dataset/MQTTEEB-D_cleaned_data.csv", low_memory=False)
+clean = clean.dropna()
+
+legit = clean[clean["label"] == "legitimate"]
+attack = clean[clean["label"] != "legitimate"]
+
+plt.figure(figsize=(12, 5))
+plt.scatter(attack["timestamp"], attack["mqtt_msg"], s=2, color="#f47230", label="attack")
+plt.scatter(legit["timestamp"], legit["mqtt_msg"], s=2, color="#257de0", label="legitimate")
+plt.title("mqtt_msg against timestamp")
+plt.xlabel("timestamp (seconds)")
+plt.ylabel("mqtt_msg")
+plt.legend(markerscale=5, loc="upper right")
+plt.tight_layout()
+plt.show()
