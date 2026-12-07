@@ -122,4 +122,4 @@ Projet_machine_learning_OCC/
 - **Scientific article of the dataset:** https://pmc.ncbi.nlm.nih.gov/articles/PMC12332880/
 - **Other articles:** *MQTTset, a New Dataset for Machine Learning Techniques on MQTT* (Vaccari et al., 2020) and *CICIoT2023: A Real-Time Dataset and Benchmark for Large-Scale Attacks in IoT Environment* (Neto et al., 2023)
 - **Model selection:** https://www.ibm.com/fr-fr/think/topics/model-selection
-- **Course documents:** *Project Guidelines ML 2026* and *Lab 5 – Full Project* (ESILV, De Vinci)
+
